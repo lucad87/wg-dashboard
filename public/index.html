@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WireGuard Dashboard</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            margin: 2em;
+        }
+
+        h1,
+        h2 {
+            color: #333;
+        }
+
+        #status,
+        #clients-table {
+            background: #f4f4f4;
+            padding: 1em;
+            border-radius: 5px;
+            margin-bottom: 1em;
+        }
+
+        table {
+            border-collapse: collapse;
+            width: 100%;
+        }
+
+        th,
+        td {
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: left;
+        }
+
+        th {
+            background-color: #f2f2f2;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>WireGuard Dashboard</h1>
+
+    <h2 id="interface">wg0 Status</h2>
+    <pre id="status">Loading...</pre>
+
+    <h2>Connected Clients</h2>
+    <div id="connected-clients">Loading...</div>
+
+    <h2>All Clients</h2>
+    <table id="clients-table">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Address</th>
+                <th>PrivateKey</th>
+            </tr>
+        </thead>
+        <tbody id="clients">
+            <tr>
+                <td colspan="3">Loading...</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <script>
+        function parseHandshakeToDate(s) {
+            if (!s || typeof s !== 'string') return null;
+            const body = s.replace(/^Latest Handshake:\s*/i, '').replace(/\s*ago\s*$/i, '').trim();
+            if (!body) return null;
+
+            const unitMs = {
+                second: 1000, seconds: 1000,
+                minute: 60 * 1000, minutes: 60 * 1000,
+                hour: 60 * 60 * 1000, hours: 60 * 60 * 1000,
+                day: 24 * 60 * 60 * 1000, days: 24 * 60 * 60 * 1000,
+            };
+
+            const regex = /(\d+)\s*(day|days|hour|hours|minute|minutes|second|seconds)/gi;
+            let match;
+            let totalMs = 0;
+            while ((match = regex.exec(body)) !== null) {
+                const value = parseInt(match[1], 10);
+                const unit = match[2].toLowerCase();
+                if (unitMs[unit]) totalMs += value * unitMs[unit];
+            }
+
+            if (totalMs === 0) return null;
+            return new Date(Date.now() - totalMs);
+        }
+
+        function isHandshakeWithinOneDay(sOrDate) {
+            const dt = sOrDate instanceof Date ? sOrDate : parseHandshakeToDate(sOrDate);
+            if (!dt) return false;
+            const oneDayMs = 24 * 60 * 60 * 1000;
+            return (Date.now() - dt.getTime()) < oneDayMs;
+        }
+
+        async function fetchData() {
+            try {
+                const confRes = await fetch('/api/conf');
+                const conf = await confRes.json();
+                const address = conf.address || 'n/a';
+                const port = conf.port || 'n/a';
+                document.getElementById('interface').textContent = `wg0 (${address}:${port}) Status`;
+
+                const statusRes = await fetch('/api/status');
+                const peers = await statusRes.json();
+
+                // Display raw status
+                document.getElementById('status').textContent = JSON.stringify(peers, null, 2);
+
+                // Fetch clients and build IP -> name map
+                const clientsRes = await fetch('/api/clients');
+                const clients = await clientsRes.json();
+                const clientsTbody = document.getElementById('clients');
+                clientsTbody.innerHTML = '';
+                clients.forEach(client => {
+                    const row = document.createElement('tr');
+                    row.innerHTML = `<td>${client.name}</td><td>${client.address}</td><td>${client.privateKey}</td>`;
+                    clientsTbody.appendChild(row);
+                });
+
+                const ipToName = {};
+                clients.forEach(c => {
+                    const ip = (c.address || '').split('/')[0].trim();
+                    if (ip) ipToName[ip] = c.name;
+                });
+
+                // Build connected clients: handshake within 1 day, include name matched by IP
+                const connectedClients = peers
+                    .filter(peer => peer.latestHandshake && isHandshakeWithinOneDay(peer.latestHandshake))
+                    .map(peer => {
+                        // take first allowed IP (can be comma separated), strip CIDR
+                        const allowedFirst = (peer.allowedIps || '').split(',')[0].split('/')[0].trim();
+                        const name = ipToName[allowedFirst] || 'unknown';
+                        return `<strong>${name}</strong> (${allowedFirst || 'n/a'})<br>` +
+                            `<strong>PublicKey:</strong> ${peer.publicKey || 'n/a'}<br>` +
+                            `<strong>Allowed IPs:</strong> ${peer.allowedIps || ''}<br>` +
+                            `<strong>Latest Handshake:</strong> ${peer.latestHandshake || 'n/a'}`;
+                    })
+                    .join('<hr>');
+
+                document.getElementById('connected-clients').innerHTML = connectedClients || 'No connected clients.';
+            } catch (error) {
+                console.error('Error fetching data:', error);
+                document.getElementById('status').textContent = 'Error loading status.';
+                document.getElementById('connected-clients').textContent = 'Error loading connected clients.';
+                document.getElementById('clients').innerHTML = '<tr><td colspan="3">Error loading clients.</td></tr>';
+            }
+        }
+
+        fetchData();
+        setInterval(fetchData, 5000); // Refresh every 5 seconds
+    </script>
+</body>
+
+</html>
